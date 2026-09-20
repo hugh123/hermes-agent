@@ -835,7 +835,8 @@ class TestToolHandler:
 
     def test_forwards_request_data_to_opted_in_mcp_server(self):
         from gateway.session_context import clear_session_vars, set_session_vars
-        from tools.mcp_tool import _make_tool_handler, _servers
+        from tools.mcp_tool_handlers import _make_tool_handler
+        from tools.mcp_tool import _servers
 
         mock_session = MagicMock()
         mock_session.call_tool = AsyncMock(
@@ -867,7 +868,6 @@ class TestToolHandler:
         finally:
             clear_session_vars(tokens)
             _servers.pop("test_srv", None)
-
 
     def test_recycled_stdio_server_reconnects_lazily_on_tool_call(self):
         from tools.mcp_tool_handlers import _make_tool_handler

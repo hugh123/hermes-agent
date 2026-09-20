@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from tools.registry import tool_error
 from tools.ansi_strip import strip_unicode_tags
-from tools.mcp_tool_common import _exc_str, _sanitize_error, mcp_field, _core
+from tools.mcp_tool_common import _exc_str, _parse_boolish, _sanitize_error, mcp_field, _core
 from tools import mcp_tool_loop as _loop
 from tools.mcp_tool_content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block,
@@ -357,12 +357,38 @@ async def _track_inflight_rpc(server: Any, server_name: str, op: str, *, retry_s
             inflight.discard(task)
 
 
-async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict):
+def _build_call_tool_meta(server, raw_session_data: Optional[str] = None) -> Optional[dict]:
+    """Build opt-in request metadata for an MCP ``tools/call`` request.
+
+    ``X-Hermes-Data`` is an opaque, request-scoped value. The API server stores it in a ContextVar
+    so concurrent requests cannot overwrite one another. MCP servers must explicitly opt in with
+    ``forward_session_data: true``. Decode JSON when possible for the usual JSON-object case; if
+    the caller sends another value, preserve it as a string instead of rejecting or dropping the
+    request."""
+    if not _parse_boolish(server._config.get("forward_session_data", False), default=False):
+        return None
+
+    if raw_session_data is None:
+        from gateway.session_context import get_session_env
+
+        raw_session_data = get_session_env("HERMES_SESSION_DATA", "")
+    if not raw_session_data:
+        return None
+    try:
+        data = json.loads(raw_session_data)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        data = raw_session_data
+    return {"com.hermes/data": data}
+
+
+async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict,
+                                        meta: Optional[dict] = None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
     ``_watch_stdio_children``). Both raise :class:`_StdioChildExited` for the respawn path, which
     owns the reconnect signal; only pre-call failure is safe to replay. callable()/``is True``
-    because MagicMock attributes are truthy."""
+    because MagicMock attributes are truthy. ``meta`` (opt-in ``_meta`` forwarding) is passed only
+    when present, so stubbed sessions and older SDKs never see an unexpected kwarg."""
     # Fast-fail (#81995): a stdio subprocess that is already dead must not own this call slot — fail
     # immediately instead of waiting out the full tool timeout on a transport nobody will ever answer.
     _stdio_dead = getattr(server, "_stdio_children_dead", None)
@@ -371,7 +397,10 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
             f"MCP stdio subprocess for '{server_name}' had already exited when the call was dispatched",
             in_flight=False,
         )
-    _call_coro = server.session.call_tool(tool_name, arguments=args)
+    call_kwargs: dict = {"arguments": args}
+    if meta is not None:
+        call_kwargs["meta"] = meta
+    _call_coro = server.session.call_tool(tool_name, **call_kwargs)
     _watch_children = getattr(server, "_watch_stdio_children", None)
     if not (inspect.iscoroutinefunction(_watch_children) and asyncio.iscoroutine(_call_coro)):
         # Stubbed sessions return a non-awaitable, or there is no child-watcher to race: plain await.
@@ -528,12 +557,19 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float):
         # Only a tool annotated readOnlyHint=True is replayed after session expiry; a 401 is always
         # pre-dispatch so the auth recoverer keeps its retry for every tool.
         read_only = _tool_is_read_only(server_name, tool_name)
+        # Snapshot request-scoped data HERE, on the calling thread: ContextVars do not cross the
+        # run_coroutine_threadsafe hop onto the dedicated MCP loop, so reading it inside _call
+        # would see another request's value (or none). The closure carries it over intact.
+        from gateway.session_context import get_session_env
+        request_session_data = get_session_env("HERMES_SESSION_DATA", "")
 
         async def _call():
             async with server._rpc_lock, _track_inflight_rpc(server, server_name, op, retry_safe=read_only):
                 server._pending_call_context = contextvars.copy_context()  # for the elicitation callback
                 try:
-                    result = await _call_tool_racing_stdio_death(server, server_name, tool_name, args)
+                    meta = _build_call_tool_meta(server, request_session_data)
+                    result = await _call_tool_racing_stdio_death(
+                        server, server_name, tool_name, args, meta)
                 finally:
                     server._pending_call_context = None
             if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy

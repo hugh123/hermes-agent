@@ -128,9 +128,15 @@ def _attachment_ref_path(session: dict, target: Path) -> str:
 
 
 def _sanitize_attachment_name(name: str) -> str:
-    import re as _re
-    candidate = _re.sub(r"[\x00-\x1f]+", "_", Path(str(name or "").strip()).name)
-    return candidate.strip().strip(".") or "attachment"
+    """Filename-only, control-character-free attachment name.
+
+    Delegates to the shared gateway policy so every attachment surface (TUI/desktop staging here,
+    HTTP session uploads in gateway.session_attachments) strips the same things — percent-encoded
+    and backslash separators included, which a bare ``Path(...).name`` leaves intact.
+    """
+    from gateway.session_attachments import sanitize_attachment_name
+
+    return sanitize_attachment_name(name)
 
 
 def _stage_session_file_attachment(

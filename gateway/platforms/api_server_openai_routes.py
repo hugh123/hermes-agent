@@ -523,7 +523,8 @@ class OpenAICompatRoutesMixin:
     """/v1/chat/completions and /v1/responses handlers + SSE writers."""
 
     def _select_request_route(
-        self, body: Dict[str, Any], *, session_id, gateway_session_key, model_alias) -> tuple:
+        self, body: Dict[str, Any], *, session_id, gateway_session_key, model_alias,
+        user_id=None, hermes_data=None) -> tuple:
         """Resolve the model_routes alias + per-request overrides ->
         ``(route, agent_overrides, error_response_or_None)``."""
         from gateway.platforms.api_server import _error_response, _request_agent_overrides
@@ -532,9 +533,23 @@ class OpenAICompatRoutesMixin:
             body, virtual_model=self._model_name, allow_bare_model=self._direct_model_requests)
         err = self._request_route_conflict_error(
             session_id=session_id, gateway_session_key=gateway_session_key,
+            user_id=user_id, hermes_data=hermes_data,
             requested_model=overrides.get("requested_model"),
             requested_provider=overrides.get("requested_provider"), route=route)
         return route, overrides, (_error_response(err, 400) if err else None)
+
+    def _parse_identity_headers(self, request: "web.Request") -> tuple:
+        """``X-Hermes-User-Id`` / ``X-Hermes-Data`` -> ``(user_id, hermes_data, error_or_None)``.
+
+        Both are optional local extensions: the user id scopes the memory peer, the data blob is an
+        opaque client payload forwarded to MCP servers that opt in with ``forward_session_data``."""
+        user_id, uid_err = self._parse_user_id_header(request)
+        if uid_err is not None:
+            return None, None, uid_err
+        hermes_data, data_err = self._parse_data_header(request)
+        if data_err is not None:
+            return None, None, data_err
+        return user_id, hermes_data, None
 
     def _spawn_stream_agent(self, stream_q, **run_kwargs) -> tuple:
         """Start ``_run_agent`` for an SSE writer -> ``(agent_task, agent_ref)``. ``agent_ref[0]``
@@ -613,6 +628,9 @@ class OpenAICompatRoutesMixin:
         gateway_session_key, key_err = self._parse_session_key_header(request)
         if key_err is not None:
             return key_err
+        user_id, hermes_data, ident_err = self._parse_identity_headers(request)
+        if ident_err is not None:
+            return ident_err
         # X-Hermes-Session-Id continues an existing session (history from state.db, not the body);
         # requires a configured API key or any client could read history by guessing ids.
         provided_session_id = request.headers.get("X-Hermes-Session-Id", "").strip()
@@ -656,13 +674,14 @@ class OpenAICompatRoutesMixin:
         created = int(time.time())
         route, agent_overrides, selection_error = self._select_request_route(
             body, session_id=session_id, gateway_session_key=gateway_session_key,
-            model_alias=model_name)
+            model_alias=model_name, user_id=user_id, hermes_data=hermes_data)
         if selection_error is not None:
             return selection_error
         run_kwargs = dict(
             user_message=user_message, conversation_history=history,
             ephemeral_system_prompt=system_prompt, session_id=session_id,
-            gateway_session_key=gateway_session_key, **agent_overrides, route=route,
+            gateway_session_key=gateway_session_key, user_id=user_id, hermes_data=hermes_data,
+            **agent_overrides, route=route,
             relay_metadata=relay_metadata,
             # #98619: only an explicitly provided X-Hermes-Session-Id is wake-capable (the
             # header is 403-gated on API_SERVER_KEY, so the wake self-post can authenticate
@@ -956,6 +975,9 @@ class OpenAICompatRoutesMixin:
         gateway_session_key, key_err = self._parse_session_key_header(request)
         if key_err is not None:
             return key_err
+        user_id, hermes_data, ident_err = self._parse_identity_headers(request)
+        if ident_err is not None:
+            return ident_err
         try:
             body = await request.json()
         except Exception:
@@ -1039,13 +1061,14 @@ class OpenAICompatRoutesMixin:
         stream = _coerce_request_bool(body.get("stream"), default=False)
         route, agent_overrides, selection_error = self._select_request_route(
             body, session_id=session_id, gateway_session_key=gateway_session_key,
-            model_alias=body.get("model"))
+            model_alias=body.get("model"), user_id=user_id, hermes_data=hermes_data)
         if selection_error is not None:
             return selection_error
         run_kwargs = dict(
             user_message=user_message, conversation_history=conversation_history,
             ephemeral_system_prompt=instructions, session_id=session_id,
-            gateway_session_key=gateway_session_key, bind_declared_conversation=_declared_selected,
+            gateway_session_key=gateway_session_key, user_id=user_id, hermes_data=hermes_data,
+            bind_declared_conversation=_declared_selected,
             **agent_overrides, route=route, relay_metadata=relay_metadata)
         if stream:
             _stream_q = ThreadSafeAsyncQueue()
