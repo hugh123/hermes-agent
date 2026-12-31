@@ -121,7 +121,7 @@ def agent_visible_attachment_path(host_path: Path) -> str:
         from tools.terminal_tool import _ensure_terminal_env_bridged
 
         _ensure_terminal_env_bridged()
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
 
         return to_agent_visible_cache_path(str(host_path.resolve()))
     except Exception:
@@ -189,7 +189,7 @@ async def store_session_attachment_from_url(
     if not current_url:
         raise AttachmentUrlError("url is required")
 
-    from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+    from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
 
     async with create_ssrf_safe_async_client(
         timeout=httpx.Timeout(ATTACHMENT_URL_TIMEOUT_SECONDS),

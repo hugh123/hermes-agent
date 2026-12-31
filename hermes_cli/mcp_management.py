@@ -14,6 +14,7 @@ from hermes_cli.mcp_config import (
     _strip_bearer_prefix,
 )
 from hermes_cli.mcp_security import validate_mcp_server_entry
+from tools.mcp.models import mcp_server_enabled
 
 
 def normalize_mcp_server_create(
@@ -121,6 +122,6 @@ def mcp_server_summary(name: str, cfg: Mapping[str, Any]) -> Dict[str, Any]:
         "args": list(cfg.get("args") or []),
         "env": redact_mcp_env(cfg.get("env") or {}),
         "auth": auth,
-        "enabled": cfg.get("enabled", True) is not False,
+        "enabled": mcp_server_enabled(cfg),
         "tools": cfg.get("tools"),
     }
