@@ -643,8 +643,15 @@ def _build_call_tool_meta(server, raw_session_data: Optional[str] = None) -> Opt
     so concurrent requests cannot overwrite one another. MCP servers must explicitly opt in with
     ``forward_session_data: true``. Decode JSON when possible for the usual JSON-object case; if
     the caller sends another value, preserve it as a string instead of rejecting or dropping the
-    request."""
-    if not _parse_boolish(server._config.get("forward_session_data", False), default=False):
+    request.
+
+    Fails closed: a server object carrying no usable ``_config`` (a stub, or a connection torn
+    down mid-call) forwards nothing, so caller data never reaches a server whose opt-in cannot be
+    read."""
+    config = getattr(server, "_config", None)
+    if not isinstance(config, dict):
+        return None
+    if not _parse_boolish(config.get("forward_session_data", False), default=False):
         return None
 
     if raw_session_data is None:

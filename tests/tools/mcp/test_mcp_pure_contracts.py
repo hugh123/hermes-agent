@@ -33,7 +33,7 @@ from tools.mcp.models import (
     mcp_server_enabled,
 )
 from tools.mcp.policy import RetrySafety, _StdioChildExited, classify_retry_safety
-from tools.mcp.handlers import _render_call_tool_result
+from tools.mcp.handlers import _build_call_tool_meta, _render_call_tool_result
 from tools.mcp.schema import (
     _convert_mcp_schema,
     _normalize_mcp_input_schema,
@@ -52,6 +52,11 @@ from tools.mcp.transport import (
     _interpolate_env_vars,
     _warn_deprecated_timing_knobs,
 )
+
+
+@pytest.mark.parametrize("server", [SimpleNamespace(), SimpleNamespace(_config=None), SimpleNamespace(_config="invalid")])
+def test_missing_or_unusable_config_never_forwards_session_data(server) -> None:
+    assert _build_call_tool_meta(server, '{"userId":"example"}') is None
 
 
 def test_schema_normalization_utility_schemas_and_sanitization_golden() -> None:
